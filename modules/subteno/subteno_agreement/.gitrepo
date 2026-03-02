@@ -1,0 +1,12 @@
+; DO NOT EDIT (unless you know what you are doing)
+;
+; This subdirectory is a git "subrepo", and this file is maintained by the
+; git-subrepo command. See https://github.com/ingydotnet/git-subrepo#readme
+;
+[subrepo]
+	remote = git@github.com:subteno-it/subteno_agreement.git
+	branch = 19.0
+	commit = 59772089d3ccd8f76cbef67cbe508a9eb38ecf2b
+	parent = bff1e99d131bfb503719f0ff59a4c3a4a95be9a4
+	method = merge
+	cmdver = 0.4.9

@@ -1,0 +1,828 @@
+name: Code Quality Check with Subteno Pre-commit Config
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches:
+      - main
+      - master
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  pre_commit_checks_and_studio_or_pdb_checks:
+    runs-on: ubuntu-24.04
+    if: github.event.pull_request.draft == false || github.event_name == 'push'
+    name: Run pre-commit checks and studio or pdb checks
+    outputs:
+      precommit_status: ${{ steps.precommit.outcome }}
+      studio_status: ${{ steps.studio_check.outcome }}
+      pdb_status: ${{ steps.pdb_check.outcome }}
+    steps:
+      # Step 1: Checkout the project repository
+      - name: Checkout project repository
+        uses: actions/checkout@v4
+
+      # Step 2: Load CI/CD environment variables from configuration file
+      - name: Load CI environment variables
+        uses: doughepi/yaml-env-action@v1.0.0
+        with:
+          files: .config.yml
+
+      # Step 3: Checkout the private pre-commit configuration repository
+      - name: Checkout Subteno pre-commit configuration
+        uses: actions/checkout@v4
+        with:
+          repository: subteno-it/pre-commit-config
+          ref: update-for-working-with-github
+          path: pre-commit-config
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+
+      # Step 4: Setup Python environment for the project
+      - name: Setup Python environment
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      # Step 5: Install uv
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "latest"
+          enable-cache: true
+          activate-environment: true
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      # Step 6: Configure pre-commit config file and define packages versions depend of Python
+      - name: Configure pre-commit config file and define packages versions depend of Python
+        run: |
+          CONFIG_FILE="pre-commit-config/.pre-commit-config.yaml"
+          
+          # Update paths to match GitHub Actions workspace
+          sed -i 's|\$HOME/Projects/Tools/pre-commit-config|${{ github.workspace }}/pre-commit-config|g' "$CONFIG_FILE"
+          
+          # Extract Python version and format for configuration
+          python_full_version=$(python --version 2>&1 | cut -d' ' -f2)
+          dots=$(printf "%s" "$python_full_version" | tr -cd '.' | wc -c)
+          if [ "$dots" -gt 1 ]; then
+              pyversion=$(printf "%s" "$python_full_version" | sed 's/\.[^.]*$//')
+          else
+              pyversion="$python_full_version"
+          fi
+          pyver="py${pyversion//.}"
+          
+          # Configure Python version variables
+          sed -i "s|\$PYVERSION|$pyver|g" "$CONFIG_FILE"
+          sed -i "s|\$PYTHON_VERSION|$pyversion|g" "$CONFIG_FILE"
+          
+          # Configure Odoo version variable
+          version=${{ env.ODOO_VERSION }}
+          sed -i "s|\$ODOO_VERSION|${version:0:-1}.${version: -1}|g" "$CONFIG_FILE"
+          
+          # Define packages versions based on Python version
+          precommit_hooks_version=6.0.0
+          pylint_odoo_version=9.3.14
+          if [ "${pyversion//.}" -lt 38 ]
+              then
+                  precommit_hooks_version=4.4.0
+                  pylint_odoo_version=8.0.22
+          elif [ "${pyversion//.}" -lt 39 ]
+              then
+                  precommit_hooks_version=5.0.0
+                  pylint_odoo_version=9.2.0
+          fi
+          
+          echo "Python version: $pyversion"
+          echo "Selected pre-commit hooks version: $precommit_hooks_version"
+          echo "Selected pylint odoo version: $pylint_odoo_version"
+          
+          # Apply packages versions to config file
+          sed -i "s|\$PRECOMMIT_HOOKS_VERSION|$precommit_hooks_version|g" "$CONFIG_FILE"
+          sed -i "s|\$PYLINT_ODOO_VERSION|$pylint_odoo_version|g" "$CONFIG_FILE"
+
+      # Step 7: Install pre-commit package
+      - name: Install pre-commit package
+        run: uv pip install pre-commit
+
+      # Step 8: Execute pre-commit hooks with custom configuration
+      - name: Run pre-commit hooks
+        id: precommit
+        run: |
+          if pre-commit run --all-files \
+              --config pre-commit-config/.pre-commit-config.yaml \
+              --show-diff-on-failure --color=always > /tmp/precommit_output.txt 2>&1; then
+            echo "Pre-commit checks passed!"
+            echo "" > /tmp/precommit_results.txt
+          else
+            echo "Pre-commit checks failed!"
+            cat /tmp/precommit_output.txt
+            cp /tmp/precommit_output.txt /tmp/precommit_results.txt
+            exit 1
+          fi
+        env:
+          SKIP: add-copy
+        continue-on-error: true
+
+      # Step 9: Scan for Odoo studio fields (x_studio_*) in customer modules
+      - name: Check for Odoo studio fields
+        id: studio_check
+        run: |
+          studio_fields=$(find modules/customer/ -type f -exec grep -Hn 'x_studio' {} + 2>/dev/null) || true
+          if [ -n "${studio_fields}" ]; then
+            echo "Studio fields found:"
+            echo "${studio_fields}"
+            echo "${studio_fields}" > /tmp/studio_results.txt
+            exit 1
+          else
+            echo "No studio field found !"
+            echo "" > /tmp/studio_results.txt
+          fi
+        continue-on-error: true
+
+      # Step 10: Scan for Python debugger statements in customer modules
+      - name: Check for Python debugger statements
+        id: pdb_check
+        run: |
+          pdb_states=$(find modules/customer/ -type f -exec grep -Hn 'pdb.set_trace()' {} + 2>/dev/null) || true
+          if [ -n "${pdb_states}" ]; then
+            echo "PDB found:"
+            echo "${pdb_states}"
+            echo "${pdb_states}" > /tmp/pdb_results.txt
+            exit 1
+          else
+            echo "No PDB found !"
+            echo "" > /tmp/pdb_results.txt
+          fi
+        continue-on-error: true
+
+      # Step 11: Aggregate all check results and provide final status
+      - name: Final quality check summary
+        if: always()
+        run: |
+          echo "======================================="
+          echo "              FINAL CHECK"
+          echo "======================================="
+
+          failed=false
+
+          if [[ "${{ steps.precommit.outcome }}" == "failure" ]]; then
+            echo "❌ Pre-commit checks failed:"
+            if [ -f /tmp/precommit_results.txt ]; then
+              cat /tmp/precommit_results.txt | sed 's/^/    /'
+            fi
+            failed=true
+          else
+            echo "✅ Pre-commit checks passed"
+          fi
+
+          if [[ "${{ steps.studio_check.outcome }}" == "failure" ]]; then
+            echo "❌ Studio fields detected:"
+            if [ -f /tmp/studio_results.txt ]; then
+              cat /tmp/studio_results.txt | sed 's/^/    /'
+            fi
+            failed=true
+          else
+            echo "✅ No studio fields found"
+          fi
+
+          if [[ "${{ steps.pdb_check.outcome }}" == "failure" ]]; then
+            echo "❌ PDB statements detected:"
+            if [ -f /tmp/pdb_results.txt ]; then
+              cat /tmp/pdb_results.txt | sed 's/^/    /'
+            fi
+            failed=true
+          else
+            echo "✅ No PDB statements found"
+          fi
+
+          echo "======================================="
+
+          if [ "$failed" = true ]; then
+            echo "PIPELINE FAILED"
+            exit 1
+          else
+            echo "PIPELINE PASSED"
+          fi
+
+  test-odoo-with-empty-db-and-backup:
+      runs-on: ubuntu-24.04
+      # security timeout
+      timeout-minutes: 120
+      name: Test Odoo with empty DB and Backup
+      needs: pre_commit_checks_and_studio_or_pdb_checks
+      outputs:
+        coverage_status: ${{ steps.coverage.outcome }}
+        coverage_percent: ${{ steps.coverage.outputs.coverage_percent }}
+        tests_failed: ${{ steps.coverage.outputs.tests_failed }}
+        coverage_tests: ${{ steps.init_env.outputs.coverage_tests }}
+        test_duration: ${{ steps.coverage.outputs.test_duration }}
+        test_count: ${{ steps.coverage.outputs.test_count }}
+        coverage_report: ${{ steps.coverage.outputs.coverage_report }}
+        test_errors: ${{ steps.coverage.outputs.test_errors }}
+      services:
+        postgres:
+          image: pgvector/pgvector:pg17
+          env:
+            POSTGRES_HOST_AUTH_METHOD: trust
+            POSTGRES_PASSWORD: postgres
+          options: >-
+            --health-cmd pg_isready
+            --health-interval 10s
+            --health-timeout 5s
+            --health-retries 5
+          ports:
+            - 5432:5432
+      env:
+        POSTGRES_HOST: localhost
+        POSTGRES_PORT: 5432
+        PGPASSWORD: postgres
+        DB_NAME: db_${{ github.run_id }}
+        DB_USER: user_${{ github.run_id }}
+        DB_PASSWORD: pw_${{ github.sha }}
+        BORG_PASSPHRASE: ${{ secrets.BORG_PASSPHRASE }}
+      
+      steps:
+        # Step 1: Checkout the project repository
+        - name: Checkout main project repository
+          uses: actions/checkout@v4
+
+        # Step 2: Load CI environment variables from configuration file
+        - name: Load CI environment variables
+          uses: doughepi/yaml-env-action@v1.0.0
+          with:
+            files: .config.yml
+
+        # Step 3: Initialize environment variables for enterprise path and test coverage
+        - name: Initialize enterprise path and coverage environment variables
+          id: init_env
+          run: |
+            enterprise_path=""
+            if [ "${{ env.IS_ENTERPRISE }}" = "true" ]; then
+              echo "Enterprise path: odoo_${{ env.ODOO_VERSION }}/enterprise"
+              enterprise_path=",odoo_${{ env.ODOO_VERSION }}/enterprise"
+            fi
+
+            echo "ENTERPRISE_PATH=${enterprise_path}" >> $GITHUB_ENV
+
+            if [ ! -d "modules/customer/${{ env.CUSTOMER }}_profile/tests" ]; then
+              echo "No tests found in modules/customer/${{ env.CUSTOMER }}_profile/tests"
+              echo "COVERAGE_TESTS=false" >> $GITHUB_ENV
+              echo "coverage_tests=false" >> $GITHUB_OUTPUT
+            else
+              echo "COVERAGE_TESTS=true" >> $GITHUB_ENV
+              echo "coverage_tests=true" >> $GITHUB_OUTPUT
+            fi
+
+        # Step 4: Setup Python environment
+        - name: Setup Python environment
+          uses: actions/setup-python@v5
+          with:
+            python-version: ${{ env.PYTHON_VERSION }}
+
+        # Step 5: Install uv
+        - name: Install uv
+          uses: astral-sh/setup-uv@v7
+          with:
+            version: "latest"
+            enable-cache: true
+            activate-environment: true
+            python-version: ${{ env.PYTHON_VERSION }}
+
+        # Step 6: Add PostgreSQL 17 repository 
+        - name: Add PostgreSQL 17 repository
+          run: |
+            sudo apt install -y curl ca-certificates
+            sudo install -d /usr/share/postgresql-common/pgdg
+            sudo curl -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc --fail https://www.postgresql.org/media/keys/ACCC4CF8.asc
+            . /etc/os-release
+            sudo sh -c "echo 'deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $VERSION_CODENAME-pgdg main' > /etc/apt/sources.list.d/pgdg.list"
+            sudo apt update
+
+        # Step 7: Install wkhtmltopdf and wkhtmltoimage
+        - name: Install wkhtmltopdf and wkhtmltoimage
+          run: |
+            mkdir ~/tmp
+            cd ~/tmp
+            wget https://github.com/wkhtmltopdf/packaging/releases/download/0.12.6.1-3/wkhtmltox_0.12.6.1-3.jammy_amd64.deb
+            sudo apt install -y ./wkhtmltox_0.12.6.1-3.jammy_amd64.deb
+            cd ~
+            rm -rf ~/tmp
+
+        # Step 8: Install and cache system dependencies required
+        - name: Install and cache system dependencies required
+          uses: awalsh128/cache-apt-pkgs-action@latest
+          with:
+            packages: python3-dev libldap2-dev libsasl2-dev libssl-dev build-essential libxml2-dev libxslt1-dev borgbackup python3-pyfuse3 fd-find libcups2-dev postgresql-client-17
+            version: 1.0
+
+        # Step 9: Install Python requirements and coverage tools
+        - name: Install Python requirements and coverage tools
+          run: |
+            uv pip install --upgrade pip
+            uv pip install coverage checklog-odoo
+            uv pip install -r requirements.txt || echo "No requirements.txt found"
+
+        
+        # Step 10: Test PostgreSQL connection and verify database functionality
+        - name: Test PostgreSQL connection and verify database functionality
+          run: |
+            echo "Testing PostgreSQL connection..."
+            
+            for i in {1..30}; do
+              if pg_isready -h localhost -p 5432 -U postgres; then
+                echo "PostgreSQL is ready!"
+                break
+              fi
+              echo "Waiting for PostgreSQL... ($i/30)"
+              sleep 2
+            done
+            
+            PGPASSWORD=postgres psql -h localhost -p 5432 -U postgres -d postgres -c "
+              CREATE TABLE IF NOT EXISTS test_connection (
+                id SERIAL PRIMARY KEY,
+                name VARCHAR(50) NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+              );
+              
+              INSERT INTO test_connection (name) VALUES ('Test GitHub Actions');
+              
+              SELECT * FROM test_connection;
+              
+              DROP TABLE test_connection;
+            "
+            
+            echo "PostgreSQL connection test successful!"
+
+        # Step 11: Create template_odoo database with extensions
+        - name: Create template_odoo database with extensions
+          run: |
+            DB_TEMPLATE=template_odoo
+            echo "Creating template database ${DB_TEMPLATE}"
+            PGPASSWORD=postgres createdb -h localhost -p 5432 -U postgres -T template0 "${DB_TEMPLATE}"
+            
+            echo "Setting ${DB_TEMPLATE} as template"
+            PGPASSWORD=postgres psql -h localhost -p 5432 -U postgres -d postgres -c "ALTER DATABASE ${DB_TEMPLATE} IS_TEMPLATE true"
+            
+            echo "Creating extension unaccent in ${DB_TEMPLATE}"
+            PGPASSWORD=postgres psql -h localhost -p 5432 -U postgres -d "${DB_TEMPLATE}" -c "CREATE EXTENSION IF NOT EXISTS unaccent"
+            
+            echo "Creating extension vector in ${DB_TEMPLATE}"
+            PGPASSWORD=postgres psql -h localhost -p 5432 -U postgres -d "${DB_TEMPLATE}" -c "CREATE EXTENSION IF NOT EXISTS vector"
+            
+            echo "Template ${DB_TEMPLATE} created successfully with extensions unaccent and vector"
+
+        # Step 12: Checkout Odoo repository with specified version and hash
+        - name: Checkout Odoo repository with specified version
+          uses: actions/checkout@v4
+          with:
+            repository: subteno-it/odoo_${{ env.ODOO_VERSION }}
+            ref: ${{ env.ODOO_HASH || 'main' }}
+            path: odoo_${{ env.ODOO_VERSION }}
+            token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+
+        # Step 13: Install Odoo core dependencies and requirements
+        - name: Install Odoo core dependencies, requirements and extra packages
+          run: |
+            uv pip install -r odoo_${{ env.ODOO_VERSION }}/odoo/requirements.txt
+            if [ "${{ env.ODOO_VERSION }}" -lt "180" ]; then
+              echo "Installing setuptools<82 for Odoo version < 18.0"
+              uv pip install "setuptools<82"
+            fi
+
+        # Step 14: Create PostgreSQL user and database
+        - name: Create PostgreSQL user and database
+          run: |
+            echo "Creating PSQL user"
+            if ! timeout 10s psql -h localhost -U postgres -tAc "SELECT 1 FROM pg_roles WHERE rolname='${DB_USER}'" postgres | grep -q 1; then
+              timeout 10s createuser -h localhost -U postgres -SdRE "${DB_USER}"
+              echo "create user ${DB_USER}"
+            fi
+            timeout 10s psql -h localhost -U postgres -d postgres -c "ALTER USER \"${DB_USER}\" ENCRYPTED PASSWORD '${DB_PASSWORD}';"
+            echo "CREATE DATABASE ${DB_NAME}"
+            PGPASSWORD=postgres createdb -h localhost -p 5432 -U postgres -T template_odoo -O "${DB_USER}" "${DB_NAME}"
+
+        # Step 15: Initialize Odoo reference database with all modules
+        - name: Initialize Odoo reference database with all modules
+          run: |
+            python odoo_${{ env.ODOO_VERSION }}/odoo/odoo-bin \
+              -d "${DB_NAME}" \
+              -u all \
+              --stop-after-init \
+              --log-level=test \
+              --addons-path=odoo_${{ env.ODOO_VERSION }}/odoo/addons${{ env.ENTERPRISE_PATH }},./modules/customer,./modules/extra \
+              --workers=0 \
+              --db_host=${POSTGRES_HOST} \
+              --db_user=${DB_USER} \
+              --db_password=${DB_PASSWORD}
+
+        # Step 16: Install and configure the project-specific profile module
+        - name: Install and configure project-specific profile module
+          run: |
+            python odoo_${{ env.ODOO_VERSION }}/odoo/odoo-bin \
+              -d "${DB_NAME}" \
+              -i "${{ env.PROJECT_NAME }}_profile" \
+              -u all \
+              --stop-after-init \
+              --log-level=test \
+              --addons-path=odoo_${{ env.ODOO_VERSION }}/odoo/addons${{ env.ENTERPRISE_PATH }},./modules/customer,./modules/extra \
+              --workers=0 \
+              --db_host=${POSTGRES_HOST} \
+              --db_user=${DB_USER} \
+              --db_password=${DB_PASSWORD}
+
+        # Step 17: Drop and recreate database for backup restoration
+        - name: Drop and recreate database for backup restoration
+          if: env.BORG_PASSPHRASE != ''
+          run: |
+            echo "Terminating active connections to ${DB_NAME}"
+            PGPASSWORD=postgres psql -h localhost -p 5432 -U postgres -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${DB_NAME}' AND pid <> pg_backend_pid();" postgres || true
+            echo "Dropping database ${DB_NAME}"
+            PGPASSWORD=postgres dropdb -h localhost -p 5432 -U postgres "${DB_NAME}"
+            echo "Creating database ${DB_NAME}"
+            PGPASSWORD=postgres createdb -h localhost -p 5432 -U postgres -T template_odoo -O "${DB_USER}" "${DB_NAME}"
+
+        # Step 18: Setup SSH agent for backup server connection
+        - name: Setup SSH agent for backup server access
+          if: env.BORG_PASSPHRASE != ''
+          uses: webfactory/ssh-agent@v0.9.0
+          with:
+              ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
+
+        # Step 19: Restore database from Borg backup server
+        - name: Restore database from Borg backup server
+          if: env.BORG_PASSPHRASE != ''
+          run: |
+            export BORG_PASSPHRASE=${{ secrets.BORG_PASSPHRASE }}
+
+
+            echo "51.91.139.212 borg.subteno-it.net" | sudo tee -a /etc/hosts 
+            
+            ssh-keyscan -H borg.subteno-it.net -p 22 >> $HOME/.ssh/known_hosts
+
+            mkdir -p /tmp/backups/"${{ env.CUSTOMER }}" >/dev/null 2>&1
+            mount_path="/tmp/backups/${{ env.CUSTOMER }}"
+
+            borg_server="${{ env.PROJECT_NAME }}@borg.subteno-it.net:22"
+            mdlb_projects=("ca" "ecox" "elto" "simplyfeu")
+            for project in "${mdlb_projects[@]}"; do
+                if [ "${{ env.PROJECT_NAME }}" = "${project}" ]
+                then
+                    borg_server="${{ env.PROJECT_NAME }}@borg.mdlb.subteno.com:22"
+                fi
+            done
+
+            echo "==========================================="
+            echo "ssh://${borg_server}/~/backups/${{ env.PROJECT_NAME }}"
+            echo $borg_server
+            echo "==========================================="
+
+            echo "Getting latest backup."
+            borg_latest=$(borg list ssh://"${borg_server}"/~/backups/${{ env.PROJECT_NAME }} | tac | head -n 1 | awk '{print $1}')
+            echo "Latest backup is ${borg_latest}"
+            
+            echo "Mounting backup."
+            borg mount -o uid=$(id -u),umask=077 ssh://${borg_server}/~/backups/${{ env.PROJECT_NAME }}::${borg_latest} "${mount_path}" || (echo "An error occured while mounting the backup." && return 1)
+            echo "Backup mounted."
+
+            remote_sql_path=$(fdfind -t f production.sql "${mount_path}")
+            rsync -az --info=PROGRESS2 "${remote_sql_path}" "/tmp/production.sql"
+            
+            PGPASSWORD=${DB_PASSWORD} pg_restore --verbose -Fc -h 127.0.0.1 -p 5432 -U ${DB_USER} --role=${DB_USER} -Ox -d ${DB_NAME} /tmp/production.sql || true
+
+            borg umount "${mount_path}" >/dev/null 2>&1
+
+
+        # Step 20: Run Odoo with restored production database and update all modules
+        - name: Run Odoo with restored database and update all modules
+          if: env.BORG_PASSPHRASE != ''
+          run: |
+            extra_conf=""
+            if [ -d "${PWD}/migrations" ]
+            then
+              extra_conf="--upgrade-path=${PWD}/migrations"
+            fi
+            if [ -f "${PWD}/migrations/pre-migrate.py" ] && [ "${version}" -ge 160 ]
+            then
+              extra_conf="${extra_conf} --pre-upgrade-scripts=\"${PWD}/migrations/pre-migrate.py\""
+            fi
+            python odoo_${{ env.ODOO_VERSION }}/odoo/odoo-bin \
+              -d "${DB_NAME}" \
+              -u all \
+              --stop-after-init \
+              --log-level=test \
+              --addons-path=odoo_${{ env.ODOO_VERSION }}/odoo/addons${{ env.ENTERPRISE_PATH }},./modules/customer,./modules/extra \
+              --workers=0 \
+              --db_host=${POSTGRES_HOST} \
+              --db_user=${DB_USER} \
+              --db_password=${DB_PASSWORD} \
+              ${extra_conf}
+
+        # Step 21: Run test coverage analysis
+        - name: Run test coverage analysis
+          id: coverage
+          if: ${{ env.COVERAGE_TESTS == 'true' }}
+          run: |
+            set +e
+            start_time=$(date +%s)
+
+            COVERAGE_RCFILE=.github/workflows/.coveragerc coverage run odoo_${{ env.ODOO_VERSION }}/odoo/odoo-bin \
+              -d "${DB_NAME}" \
+              --test-enable \
+              --test-tags profile \
+              --stop-after-init \
+              --log-level=test \
+              --addons-path=odoo_${{ env.ODOO_VERSION }}/odoo/addons${{ env.ENTERPRISE_PATH }},./modules/customer,./modules/extra \
+              --workers=0 \
+              --db_host=${POSTGRES_HOST} \
+              --db_user=${DB_USER} \
+              --db_password=${DB_PASSWORD} \
+              2>&1 | tee /tmp/test_output.txt
+
+            test_exit_code=${PIPESTATUS[0]}
+            end_time=$(date +%s)
+
+            # Parse test duration from Odoo output (e.g., "1212 post-tests in 1436.75s")
+            odoo_duration=$(grep -oP '\d+ post-tests in \K[\d.]+' /tmp/test_output.txt 2>/dev/null | tail -1)
+            if [ -n "$odoo_duration" ]; then
+              # Convert seconds to minutes and seconds
+              duration_seconds=${odoo_duration%.*}
+              minutes=$((duration_seconds / 60))
+              seconds=$((duration_seconds % 60))
+              if [ $minutes -gt 0 ]; then
+                duration_formatted="${minutes}m ${seconds}s"
+              else
+                duration_formatted="${seconds}s"
+              fi
+            else
+              # Fallback to wall clock time
+              duration=$((end_time - start_time))
+              minutes=$((duration / 60))
+              seconds=$((duration % 60))
+              if [ $minutes -gt 0 ]; then
+                duration_formatted="${minutes}m ${seconds}s"
+              else
+                duration_formatted="${seconds}s"
+              fi
+            fi
+
+            # Count number of tests from Odoo result line (e.g., "0 failed, 0 error(s) of 1212 tests")
+            test_count=$(grep -oP 'of \K\d+(?= tests when loading)' /tmp/test_output.txt 2>/dev/null | tail -1)
+            test_count="${test_count:-0}"
+
+            # Parse test errors using checklog-odoo (structured Odoo log parsing)
+            # Filters out INFO and DEBUG levels, keeps WARNING/ERROR/CRITICAL
+            # Config file: .github/workflows/checklog-odoo.cfg (ignore patterns for known CI noise)
+            test_errors=$(checklog-odoo \
+              --no-echo \
+              --no-err-if-empty \
+              -c .github/workflows/checklog-odoo.cfg \
+              /tmp/test_output.txt 2>/dev/null | head -65 || true)
+
+            # Determine test status
+            if [ $test_exit_code -ne 0 ]; then
+              tests_failed_val="true"
+              echo "Tests failed with exit code $test_exit_code"
+            else
+              tests_failed_val="false"
+            fi
+
+            cover=$(coverage report --skip-empty --skip-covered --show-missing --include "./modules/customer/*" --omit "./modules/customer/**/tests/*")
+            echo "${cover}"
+            cover_percent_raw=$(echo "${cover}" | grep TOTAL | awk '{print $6}' | tr -d '%')
+            cover_percent=${cover_percent_raw%.*}
+
+            # Write all outputs at once using proper format
+            OUTPUTS_TMP=$(mktemp)
+            printf 'test_duration=%s\n' "${duration_formatted}" >> "$OUTPUTS_TMP"
+            printf 'test_count=%s\n' "${test_count}" >> "$OUTPUTS_TMP"
+            printf 'tests_failed=%s\n' "${tests_failed_val}" >> "$OUTPUTS_TMP"
+            printf 'coverage_percent=%s\n' "${cover_percent_raw:-0}" >> "$OUTPUTS_TMP"
+            cat "$OUTPUTS_TMP" >> "$GITHUB_OUTPUT"
+            rm -f "$OUTPUTS_TMP"
+
+            # Write coverage report as multiline output
+            echo "coverage_report<<EOF" >> "$GITHUB_OUTPUT"
+            echo "${cover}" >> "$GITHUB_OUTPUT"
+            echo "EOF" >> "$GITHUB_OUTPUT"
+
+            # Write test errors as multiline output
+            echo "test_errors<<EOF" >> "$GITHUB_OUTPUT"
+            echo "${test_errors}" >> "$GITHUB_OUTPUT"
+            echo "EOF" >> "$GITHUB_OUTPUT"
+
+            # Fail if tests failed or coverage too low
+            if [ "$test_exit_code" -ne 0 ]; then
+              exit 1
+            fi
+            if [ -n "${cover_percent}" ] && [ "${cover_percent}" -lt ${{ vars.COVERAGE_PERCENT || 80 }} ]; then
+              echo "Coverage is less than ${{ vars.COVERAGE_PERCENT || 80 }}%"
+              exit 1
+            fi
+
+        # Step 22: Cleanup Drop test database
+        - name: Cleanup test database
+          if: always()
+          run: |
+            echo "Cleaning up test resources..."
+
+            # Drop the test database
+            if PGPASSWORD=postgres psql -h localhost -p 5432 -U postgres -tAc "SELECT 1 FROM pg_database WHERE datname='${DB_NAME}'" postgres | grep -q 1; then
+              echo "Terminating active connections to ${DB_NAME}"
+              PGPASSWORD=postgres psql -h localhost -p 5432 -U postgres -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${DB_NAME}' AND pid <> pg_backend_pid();" postgres || true
+              echo "Dropping database ${DB_NAME}"
+              PGPASSWORD=postgres dropdb -h localhost -p 5432 -U postgres "${DB_NAME}" || true
+            fi
+
+            echo "Cleanup completed"
+
+        # Step 23: Clean workspace
+        - name: Clean workspace
+          if: always()
+          run: |
+            rm -rf ${{ github.workspace }}/*
+            rm -rf ${{ github.workspace }}/.??*
+
+  # Post PR comment with all results (runs even if previous jobs failed)
+  pr-comment:
+    runs-on: ubuntu-24.04
+    name: Post PR Comment
+    needs: [pre_commit_checks_and_studio_or_pdb_checks, test-odoo-with-empty-db-and-backup]
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft == false && always()
+    steps:
+      - name: Build PR comment message
+        id: build_message
+        env:
+          PRECOMMIT_STATUS: ${{ needs.pre_commit_checks_and_studio_or_pdb_checks.outputs.precommit_status }}
+          STUDIO_STATUS: ${{ needs.pre_commit_checks_and_studio_or_pdb_checks.outputs.studio_status }}
+          PDB_STATUS: ${{ needs.pre_commit_checks_and_studio_or_pdb_checks.outputs.pdb_status }}
+          QUALITY_JOB_RESULT: ${{ needs.pre_commit_checks_and_studio_or_pdb_checks.result }}
+          COVERAGE_STATUS: ${{ needs.test-odoo-with-empty-db-and-backup.outputs.coverage_status }}
+          COVERAGE_PERCENT: ${{ needs.test-odoo-with-empty-db-and-backup.outputs.coverage_percent }}
+          TESTS_FAILED: ${{ needs.test-odoo-with-empty-db-and-backup.outputs.tests_failed }}
+          COVERAGE_TESTS: ${{ needs.test-odoo-with-empty-db-and-backup.outputs.coverage_tests }}
+          TEST_JOB_RESULT: ${{ needs.test-odoo-with-empty-db-and-backup.result }}
+          TEST_DURATION: ${{ needs.test-odoo-with-empty-db-and-backup.outputs.test_duration }}
+          TEST_COUNT: ${{ needs.test-odoo-with-empty-db-and-backup.outputs.test_count }}
+          MIN_COVERAGE: ${{ vars.COVERAGE_PERCENT }}
+          COVERAGE_REPORT: ${{ needs.test-odoo-with-empty-db-and-backup.outputs.coverage_report }}
+          TEST_ERRORS: ${{ needs.test-odoo-with-empty-db-and-backup.outputs.test_errors }}
+        run: |
+          SHORT_SHA="${{ github.event.pull_request.head.sha }}"
+          SHORT_SHA="${SHORT_SHA:0:7}"
+          COMMIT_URL="${{ github.server_url }}/${{ github.repository }}/commit/${{ github.event.pull_request.head.sha }}"
+
+          # Set defaults for all variables to handle null/empty values
+          MIN_COVERAGE="${MIN_COVERAGE:-80}"
+          COVERAGE_PERCENT="${COVERAGE_PERCENT:-N/A}"
+          TEST_DURATION="${TEST_DURATION:-N/A}"
+          TEST_COUNT="${TEST_COUNT:-0}"
+          PRECOMMIT_STATUS="${PRECOMMIT_STATUS:-}"
+          STUDIO_STATUS="${STUDIO_STATUS:-}"
+          PDB_STATUS="${PDB_STATUS:-}"
+          QUALITY_JOB_RESULT="${QUALITY_JOB_RESULT:-failure}"
+          TEST_JOB_RESULT="${TEST_JOB_RESULT:-skipped}"
+          COVERAGE_STATUS="${COVERAGE_STATUS:-}"
+          COVERAGE_TESTS="${COVERAGE_TESTS:-false}"
+          TESTS_FAILED="${TESTS_FAILED:-false}"
+
+          get_icon() {
+            local status="$1"
+            local job_result="$2"
+            if [ "$job_result" = "cancelled" ]; then echo "🚫"
+            elif [ "$job_result" = "skipped" ]; then echo "⏭️"
+            elif [ "$status" = "success" ]; then echo "✅"
+            elif [ "$status" = "failure" ]; then echo "❌"
+            else echo "⏭️"
+            fi
+          }
+
+          get_text() {
+            local status="$1"
+            local job_result="$2"
+            local success_text="$3"
+            local fail_text="$4"
+            if [ "$job_result" = "cancelled" ]; then echo "Cancelled"
+            elif [ "$job_result" = "skipped" ]; then echo "Skipped"
+            elif [ "$status" = "success" ]; then echo "$success_text"
+            elif [ "$status" = "failure" ]; then echo "$fail_text"
+            else echo "Skipped"
+            fi
+          }
+
+          PRECOMMIT_ICON=$(get_icon "$PRECOMMIT_STATUS" "$QUALITY_JOB_RESULT")
+          STUDIO_ICON=$(get_icon "$STUDIO_STATUS" "$QUALITY_JOB_RESULT")
+          PDB_ICON=$(get_icon "$PDB_STATUS" "$QUALITY_JOB_RESULT")
+
+          PRECOMMIT_TEXT=$(get_text "$PRECOMMIT_STATUS" "$QUALITY_JOB_RESULT" "Passed" "Failed")
+          STUDIO_TEXT=$(get_text "$STUDIO_STATUS" "$QUALITY_JOB_RESULT" "No studio fields" "Found")
+          PDB_TEXT=$(get_text "$PDB_STATUS" "$QUALITY_JOB_RESULT" "No PDB found" "Found")
+
+          TESTS_ICON="✅"
+          TESTS_TEXT="Passed"
+          TESTS_DETAILS=""
+
+          if [ "$TEST_JOB_RESULT" = "cancelled" ]; then
+            TESTS_ICON="🚫"
+            TESTS_TEXT="Cancelled"
+          elif [ "$TEST_JOB_RESULT" = "skipped" ]; then
+            TESTS_ICON="⏭️"
+            TESTS_TEXT="Skipped (quality checks failed)"
+          elif [ "$TEST_JOB_RESULT" = "failure" ] && [ "$COVERAGE_TESTS" != "true" ]; then
+            TESTS_ICON="❌"
+            TESTS_TEXT="Failed (before tests)"
+          elif [ "$COVERAGE_TESTS" != "true" ]; then
+            TESTS_ICON="⏭️"
+            TESTS_TEXT="Skipped (no tests)"
+          elif [ "$TESTS_FAILED" = "true" ]; then
+            TESTS_ICON="❌"
+            TESTS_TEXT="Failed"
+            if [ "$TEST_COUNT" != "0" ] && [ "$TEST_DURATION" != "N/A" ]; then
+              TESTS_DETAILS=" (${TEST_COUNT} tests in ${TEST_DURATION})"
+            fi
+          else
+            if [ "$TEST_COUNT" != "0" ] && [ "$TEST_DURATION" != "N/A" ]; then
+              TESTS_DETAILS=" (${TEST_COUNT} tests in ${TEST_DURATION})"
+            fi
+          fi
+
+          COVERAGE_ICON="⏭️"
+          COVERAGE_TEXT="Skipped"
+
+          if [ "$TEST_JOB_RESULT" = "cancelled" ]; then
+            COVERAGE_ICON="🚫"
+            COVERAGE_TEXT="Cancelled"
+          elif [ "$TEST_JOB_RESULT" = "skipped" ]; then
+            COVERAGE_TEXT="Skipped (quality checks failed)"
+          elif [ "$TEST_JOB_RESULT" = "failure" ] && [ "$COVERAGE_TESTS" != "true" ]; then
+            COVERAGE_ICON="❌"
+            COVERAGE_TEXT="Failed (before coverage)"
+          elif [ "$COVERAGE_TESTS" != "true" ]; then
+            COVERAGE_TEXT="Skipped (no tests)"
+          elif [ "$COVERAGE_STATUS" = "success" ]; then
+            COVERAGE_ICON="✅"
+            COVERAGE_TEXT="**${COVERAGE_PERCENT}%** (min: ${MIN_COVERAGE}%)"
+          elif [ "$COVERAGE_STATUS" = "failure" ]; then
+            COVERAGE_ICON="❌"
+            COVERAGE_TEXT="**${COVERAGE_PERCENT}%** (min: ${MIN_COVERAGE}%)"
+          fi
+
+          TIMESTAMP=$(date -u +"%Y-%m-%d %H:%M:%S")
+          RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          RUN_NUMBER="${{ github.run_number }}"
+
+          # Build message in a temp file first
+          MSG_FILE=$(mktemp)
+          {
+            echo "## 🔍 Quality Check Results @ [\`${SHORT_SHA}\`](${COMMIT_URL})"
+            echo ""
+            echo "| Check | Status |"
+            echo "|-------|--------|"
+            echo "| Pre-commit | ${PRECOMMIT_ICON} ${PRECOMMIT_TEXT} |"
+            echo "| Studio fields | ${STUDIO_ICON} ${STUDIO_TEXT} |"
+            echo "| PDB statements | ${PDB_ICON} ${PDB_TEXT} |"
+            echo "| Odoo Tests | ${TESTS_ICON} ${TESTS_TEXT}${TESTS_DETAILS} |"
+            echo "| Coverage | ${COVERAGE_ICON} ${COVERAGE_TEXT} |"
+            if [ "$TESTS_FAILED" = "true" ] && [ -n "$TEST_ERRORS" ]; then
+              echo ""
+              echo "### ❌ Test Errors (parsed by checklog-odoo)"
+              echo ""
+              echo '```'
+              echo "${TEST_ERRORS}"
+              echo '```'
+            fi
+            if [ "$TEST_JOB_RESULT" != "skipped" ] && [ "$COVERAGE_TESTS" = "true" ] && [ -n "$COVERAGE_REPORT" ]; then
+              echo ""
+              echo "### 📊 Coverage Details"
+              echo ""
+              echo '```'
+              echo "${COVERAGE_REPORT}"
+              echo '```'
+            fi
+            echo ""
+            echo "---"
+            echo "*🤖 Auto-generated by CI • Run [#${RUN_NUMBER}](${RUN_URL}) • Updated: ${TIMESTAMP} UTC*"
+          } > "$MSG_FILE"
+
+          # Write to GITHUB_OUTPUT
+          {
+            echo "message<<PRMSG_DELIMITER_12345"
+            cat "$MSG_FILE"
+            echo "PRMSG_DELIMITER_12345"
+          } >> "$GITHUB_OUTPUT"
+
+          rm -f "$MSG_FILE"
+
+      - name: Post PR comment
+        uses: mshick/add-pr-comment@v2
+        with:
+          message: ${{ steps.build_message.outputs.message }}
+          message-id: quality-check-results
+          refresh-message-position: true
+ 

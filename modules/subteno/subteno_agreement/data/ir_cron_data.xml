@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+    Copyright 2025 Subteno (<https://www.subteno.com>)
+    License LGPL-3.0 or later (http://www.gnu.org/licenses/lgpl).
+-->
+<odoo>
+    <data noupdate="1">
+        <record id="ir_cron_module_subteno_update_notification" model="ir.cron">
+            <field name="name">Publisher: Subteno Update Notification</field>
+            <field name="model_id" ref="model_subteno_publisher_warranty_contract" />
+            <field name="state">code</field>
+            <field name="code">model.update_notification()</field>
+            <field name="user_id" ref="base.user_root" />
+            <field name="interval_number">1</field>
+            <field name="interval_type">days</field>
+            <field name="nextcall" eval="(DateTime.now().replace(hour=23, minute=0) + timedelta(days=1)).strftime('%Y-%m-%d %H:%M:%S')" />
+            <field name="priority">1000</field>
+        </record>
+
+        <record id="base.ir_cron_act" model="ir.actions.act_window">
+            <field name="domain" eval="[('id', 'not in', [ref('mail.ir_cron_module_update_notification'), ref('subteno_agreement.ir_cron_module_subteno_update_notification')])]" />
+        </record>
+    </data>
+</odoo>

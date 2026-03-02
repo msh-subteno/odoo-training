@@ -1,0 +1,16 @@
+database
+odoo.conf
+.idea
+*.pyc
+*.pot
+*.orig
+.coverage
+htmlcov
+.DS_Store
+__pycache__
+.idea
+.vscode
+.run
+.scripts/last_start.txt
+Support/
+.pre-commit-config.yaml

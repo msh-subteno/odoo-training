@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!--
+    Copyright 2025 Subteno (<https://www.subteno.com>)
+    License LGPL-3.0 or later (http://www.gnu.org/licenses/lgpl).
+-->
+<odoo noupdate="1">
+
+    <record id="ir_config_parameter_subteno_agreement_url" model="ir.config_parameter">
+        <field name="key">subteno_agreement.url</field>
+        <field name="value">https://www.subteno.com/publisher-agreement/</field>
+    </record>
+    <record id="ir_config_parameter_subteno_agreement_overdue_date" model="ir.config_parameter">
+        <field name="key">subteno_agreement.overdue_date</field>
+        <field name="value"></field>
+    </record>
+</odoo>

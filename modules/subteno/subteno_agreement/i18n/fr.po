@@ -1,0 +1,80 @@
+# Translation of Odoo Server.
+# This file contains the translation of the following modules:
+# 	* subteno_agreement
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: Odoo Server 18.0+e\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2025-04-09 09:14+0000\n"
+"PO-Revision-Date: 2025-04-09 09:14+0000\n"
+"Last-Translator: \n"
+"Language-Team: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: \n"
+"Plural-Forms: \n"
+
+#. module: subteno_agreement
+#: model:ir.model.fields,field_description:subteno_agreement.field_subteno_publisher_warranty_contract__create_uid
+msgid "Created by"
+msgstr "Créé par"
+
+#. module: subteno_agreement
+#: model:ir.model.fields,field_description:subteno_agreement.field_subteno_publisher_warranty_contract__create_date
+msgid "Created on"
+msgstr "Créé le"
+
+#. module: subteno_agreement
+#: model:ir.model.fields,field_description:subteno_agreement.field_subteno_publisher_warranty_contract__display_name
+msgid "Display Name"
+msgstr "Nom d'affichage"
+
+#. module: subteno_agreement
+#. odoo-javascript
+#: code:addons/subteno_agreement/static/src/xml/overdue_panel.xml:0
+msgid "I paid, please recheck!"
+msgstr "Paiement effectué – vérifier le statut et réactiver Odoo"
+
+#. module: subteno_agreement
+#: model:ir.model.fields,field_description:subteno_agreement.field_subteno_publisher_warranty_contract__id
+msgid "ID"
+msgstr "ID"
+
+#. module: subteno_agreement
+#: model:ir.model.fields,field_description:subteno_agreement.field_subteno_publisher_warranty_contract__write_uid
+msgid "Last Updated by"
+msgstr "Mis à jour par"
+
+#. module: subteno_agreement
+#: model:ir.model.fields,field_description:subteno_agreement.field_subteno_publisher_warranty_contract__write_date
+msgid "Last Updated on"
+msgstr "Mis à jour le"
+
+#. module: subteno_agreement
+#: model:ir.actions.server,name:subteno_agreement.ir_cron_module_subteno_update_notification_ir_actions_server
+msgid "Publisher: Subteno Update Notification"
+msgstr "Publisher: Subteno Update Notification"
+
+#. module: subteno_agreement
+#. odoo-javascript
+#: code:addons/subteno_agreement/static/src/js/overdue_panel.js:0
+msgid "Retry"
+msgstr "Réessayer"
+
+#. module: subteno_agreement
+#: model:ir.model,name:subteno_agreement.model_subteno_publisher_warranty_contract
+msgid "Subteno Publisher Warranty Contract"
+msgstr "Subteno Publisher Warranty Contract"
+
+#. module: subteno_agreement
+#. odoo-javascript
+#: code:addons/subteno_agreement/static/src/js/overdue_panel.js:0
+msgid "This Odoo has expired. "
+msgstr "Message de Subteno : L’accès à Odoo est bloqué suite à un retard de paiement."
+
+#. module: subteno_agreement
+#. odoo-javascript
+#: code:addons/subteno_agreement/static/src/js/overdue_panel.js:0
+msgid "This Odoo will expire in %s. "
+msgstr "Message de Subteno : Votre accès à Odoo sera bloqué dans %s en l’absence de paiement."

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!--
+    Copyright 2025 Subteno (<https://www.subteno.com>)
+    License LGPL-3.0 or later (http://www.gnu.org/licenses/lgpl).
+-->
+<templates xml:space="preserve">
+    <t t-name="subteno_agreement.HomeMenu" t-inherit="web_enterprise.HomeMenu" t-inherit-mode="extension">
+        <xpath expr="//ExpirationPanel" position="after">
+            <OverduePanel t-if="overdue.daysLeft > 0"/>
+        </xpath>
+    </t>
+</templates>

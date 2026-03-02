@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!--
+    Copyright 2025 Subteno (<https://www.subteno.com>)
+    License LGPL-3.0 or later (http://www.gnu.org/licenses/lgpl).
+-->
+<templates xml:space="preserve">
+    <t t-name="OverduePanel">
+        <div role="alert"
+            class="overdue_panel alert o-hidden-ios text-center mt-4"
+            t-attf-class="alert-{{alertType}}"
+            >
+            <span class="oe_instance_register">
+                <t t-esc="expirationMessage"/>
+                <a class="check_status btn btn-link" href="#" t-on-click.prevent="() => overdue.checkStatus()">I paid, please recheck!</a>
+            </span>
+        </div>
+    </t>
+</templates>
