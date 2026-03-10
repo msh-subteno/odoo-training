@@ -23,13 +23,18 @@
         # Reports
 
         # Security
-
+        'security/ir.model.access.csv',
         # Templates
 
         # Wizards, before views because views can depend on wizards.
 
         # Views
-
+        'views/estate_property_views.xml',
+        'views/estate_property_views_type.xml',
+        'views/estate_property_menuitem.xml',
+        'views/estate_property_offer_views.xml',
+        'views/res_users_views.xml',
+        
         # Menus, after all the other elements as menu links can depend on them.
     ],
 

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+    Copyright 2026 Subteno (https://www.subteno.com)
+    License LGPL-3.0 or later (http://www.gnu.org/licenses/lgpl).
+-->
+<odoo>
+    <data>
+        <record id="view_users_form_inherit_estate" model="ir.ui.view">
+            <field name="name">res.users.form.estate</field>
+            <field name="model">res.users</field>
+            <field name="inherit_id" ref="base.view_users_form" />
+            <field name="arch" type="xml">
+
+                <xpath expr="//sheet/notebook" position="inside">
+                    <page string="Properties">
+                        <field name="property_ids" />
+                    </page>
+                </xpath>
+            </field>
+        </record>
+    </data>
+ </odoo>

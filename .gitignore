@@ -14,3 +14,13 @@ __pycache__
 .scripts/last_start.txt
 Support/
 .pre-commit-config.yaml
+
+# >>> subteno ide setup >>>
+*.code-workspace
+.vscode/
+.github/copilot-instructions.md
+.github/agents/
+.github/instructions/
+.github/skills/
+.github/prompts/
+# <<< subteno ide setup <<<
